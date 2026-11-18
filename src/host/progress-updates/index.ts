@@ -166,6 +166,13 @@ export interface ProgressUpdatesContext {
   on?(event: string, listener: (...args: never[]) => unknown): () => void
   /** 服务查找：**调用时**读可选服务，不触发 inject 断言。 */
   get?(name: string): unknown
+  /**
+   * Cordis 的延迟注入：服务上线时才调用回调，服务下线时随回调里的 effect 一起撤掉。
+   *
+   * 只靠 `get()` 在 apply 时读一次不够：`webServer` 这类服务可能比本插件晚上线，
+   * 那一刻读到 undefined 就再也不会补注册（面板一直空着就是这么来的）。
+   */
+  inject?(deps: readonly string[], callback: (scope: ProgressUpdatesContext) => void): unknown
 }
 
 /** 工具注册面。 */
@@ -364,6 +371,30 @@ export function installProgressUpdates(ctx: ProgressUpdatesContext, options: Pro
     else execute()
   }
 
+  /** 延迟注入时拿到的 fiber，卸载时一并释放。 */
+  const injectedFibers: unknown[] = []
+
+  /**
+   * 等一个可选服务上线再登记副作用；服务下线、重新上线时会跟着撤掉、重登。
+   *
+   * 上下文没有 `inject`（测试里的假上下文）时退回旧行为：apply 时读一次。
+   * @param name - 服务名。
+   * @param execute - 拿到服务后登记副作用，返回它的释放函数。
+   * @param label - effect 标签。
+   */
+  const withService = <T>(name: string, execute: (service: T | undefined) => unknown, label: string): void => {
+    const inject = ctx.inject
+    if (typeof inject !== 'function') {
+      track(() => execute(serviceOf<T>(name)), label)
+      return
+    }
+    injectedFibers.push(inject.call(ctx, [name], (scope) => {
+      const service = typeof scope.get === 'function' ? scope.get(name) as T | undefined : undefined
+      if (typeof scope.effect === 'function') scope.effect(() => execute(service), label)
+      else execute(service)
+    }))
+  }
+
   /** 会话查找表：够把子会话回溯到顶层祖先即可。 */
   const sessionsOf = (): NudgeSessionLookup | undefined => serviceOf<NudgeSessionLookup>('sessions')
 
@@ -384,8 +415,7 @@ export function installProgressUpdates(ctx: ProgressUpdatesContext, options: Pro
    * 登记进展折叠单元。服务缺席时**安静跳过**：这是可选服务，缺了只是回到内存
    * 实现（今天的行为），不是一次安装失败。
    */
-  track(() => {
-    const projections = sessionProjectionsOf()
+  withService<SessionProjectionServiceLike>('sessionProjections', (projections) => {
     if (typeof projections?.register !== 'function') return () => undefined
     try {
       return projections.register(progressUpdatesProjection())
@@ -595,9 +625,10 @@ export function installProgressUpdates(ctx: ProgressUpdatesContext, options: Pro
 
   // 浏览器半边的取数路由。开关关闭时也照常注册：客户端要靠它拿到"当前为空"这个
   // 事实，才能把面板渲染成空态而不是报错。
-  track(() => {
-    const webServer = serviceOf<WebServerService>('webServer')
-    if (webServer === undefined) return () => undefined
+  // 走延迟注入：webServer 可能比本插件晚上线，apply 时读一次会永远漏掉这条路由，
+  // 浏览器拿到的是网关兜底的 404，面板于是一直是空态。
+  withService<WebServerService>('webServer', (webServer) => {
+    if (typeof webServer?.register !== 'function') return () => undefined
     return webServer.register(makeProgressUpdatesRoute(reader))
   }, 'dsh-progress-updates: progress update route')
 
@@ -646,6 +677,15 @@ export function installProgressUpdates(ctx: ProgressUpdatesContext, options: Pro
   return () => {
     disposeListener?.()
     if (typeof disposePreStepListener === 'function') disposePreStepListener()
+    for (const fiber of injectedFibers.splice(0)) {
+      const dispose = (fiber as { dispose?: () => unknown } | undefined)?.dispose
+      if (typeof dispose !== 'function') continue
+      try {
+        void Promise.resolve(dispose.call(fiber)).catch(() => undefined)
+      } catch {
+        // fiber 已经随上下文拆掉：没有东西可释放。
+      }
+    }
     stores.clear()
     countedSteps.clear()
     // rememberedLanguages 是 WeakMap：键（会话对象）消失时条目自动释放，没有 clear()。
