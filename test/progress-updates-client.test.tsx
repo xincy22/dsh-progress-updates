@@ -367,17 +367,19 @@ describe('B. 设置页：独立一格，全部设置卡片与按钮交互', () =
     expect(container.querySelector('[data-dsh-part="settings-row-enabled"]')).not.toBeNull()
     expect(container.querySelector('[data-dsh-part="settings-row-nudge"]')).not.toBeNull()
     expect(container.querySelector('[data-dsh-part="settings-row-threshold"]')).not.toBeNull()
+    expect(container.querySelector('[data-dsh-part="settings-row-interval"]')).not.toBeNull()
     expect(container.querySelector('[data-dsh-part="settings-row-language"]')).not.toBeNull()
     expect(container.querySelector('[data-dsh-part="settings-row-panel"]')).not.toBeNull()
     // And 名称与说明用的是本插件的文案
     expect(container.textContent).toContain(zh.settingsEnabledName)
     expect(container.textContent).toContain(zh.settingsNudgeName)
     expect(container.textContent).toContain(zh.settingsThresholdName)
+    expect(container.textContent).toContain(zh.settingsIntervalName)
     expect(container.textContent).toContain(zh.settingsLanguageName)
     expect(container.textContent).toContain(zh.settingsPanelName)
     expect(container.textContent).toContain(zh.settingsHint)
     // And 行上挂的是本插件自己的样式类（与 hub 那套同形但不覆盖）
-    expect(container.querySelectorAll('.dsh-progress-card')).toHaveLength(5)
+    expect(container.querySelectorAll('.dsh-progress-card')).toHaveLength(6)
   })
 
   it('点「打开进展面板」真的调用了 openTab（vi.fn + 真实 click）', async () => {
@@ -424,6 +426,13 @@ describe('B. 设置页：独立一格，全部设置卡片与按钮交互', () =
     })
     // Then 阈值同样落到本插件 Config 的字段上
     expect(form.writes).toEqual([['progressUpdates', true], ['progressUpdatesNudgeThreshold', 12]])
+    // When 用户改时间间隔
+    const intervalInput = container.querySelector<HTMLInputElement>('[data-dsh-part="settings-interval"]')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(intervalInput, '60')
+      intervalInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(form.writes).toEqual([['progressUpdates', true], ['progressUpdatesNudgeThreshold', 12], ['progressUpdatesNudgeIntervalSec', 60]])
   })
 
   it('催促开关写 progressUpdatesNudge；关掉之后阈值输入不可编辑', async () => {
@@ -442,8 +451,10 @@ describe('B. 设置页：独立一格，全部设置卡片与按钮交互', () =
     await act(async () => root.render(createElement(ProgressUpdatesSettingsSection, {
       openPanel: vi.fn(), close: vi.fn(), settings: off,
     } as never)))
-    // Then 阈值这一行跟着不可编辑：它只在催促开着时才有意义
+    // Then 阈值和时间间隔这两行跟着不可编辑：它们只在催促开着时才有意义
     expect(container.querySelector<HTMLInputElement>('[data-dsh-part="settings-threshold"]')?.disabled).toBe(true)
+    expect(container.querySelector<HTMLInputElement>('[data-dsh-part="settings-interval"]')?.disabled).toBe(true)
+    expect(container.querySelector<HTMLInputElement>('[data-dsh-part="settings-interval"]')?.disabled).toBe(true)
   })
 
   it('输出语言下拉写的是 progressUpdatesLanguage，选项就是 schema 的四个取值', async () => {

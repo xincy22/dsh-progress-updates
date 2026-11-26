@@ -60,6 +60,13 @@ export const NUDGE_THRESHOLD_MAX = 50
 /** 宿主 schema 里的默认阈值（`NUDGE_THRESHOLD`，两处同一个数）。 */
 export const NUDGE_THRESHOLD_DEFAULT = 8
 
+/** 催促时间间隔（秒）允许范围，与宿主 schema（`min(0).max(3600)`）一致。 */
+export const NUDGE_INTERVAL_SEC_MIN = 0
+/** 催促时间间隔上限（秒）。 */
+export const NUDGE_INTERVAL_SEC_MAX = 3600
+/** 宿主 schema 里的默认时间间隔（180 秒 = 3 分钟）。 */
+export const NUDGE_INTERVAL_SEC_DEFAULT = 180
+
 /**
  * 没有表单通道时的空快照。写成模块级常量，是因为
  * `useSyncExternalStore` 要求 `getSnapshot` 返回稳定引用。
@@ -116,6 +123,16 @@ function ThresholdMark(): ReactNode {
   return (
     <svg viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d="M4 6h12M4 10h8M4 14h5" />
+    </svg>
+  )
+}
+
+/** 催促时间间隔的标记：一个沙漏/秒表。 */
+function IntervalMark(): ReactNode {
+  return (
+    <svg viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="10" cy="11" r="6" />
+      <path d="M10 8v3l2 1.2M8 3h4" />
     </svg>
   )
 }
@@ -207,7 +224,7 @@ export function ProgressUpdatesSettingsSection(props: ProgressUpdatesSettingsPro
   )
 
   /** 写入被拒/失败时落在哪一行、说什么。 */
-  const [failure, setFailure] = useState<{ row: 'enabled' | 'nudge' | 'threshold' | 'language', text: string } | undefined>(undefined)
+  const [failure, setFailure] = useState<{ row: 'enabled' | 'nudge' | 'threshold' | 'interval' | 'language', text: string } | undefined>(undefined)
 
   const value = snapshot.value ?? {}
   // 没有表单通道，或宿主还没答上来/明确说这份文档不收写入：都只能只读。
@@ -218,6 +235,9 @@ export function ProgressUpdatesSettingsSection(props: ProgressUpdatesSettingsPro
   const threshold = typeof value.progressUpdatesNudgeThreshold === 'number'
     ? value.progressUpdatesNudgeThreshold
     : NUDGE_THRESHOLD_DEFAULT
+  const intervalSec = typeof value.progressUpdatesNudgeIntervalSec === 'number'
+    ? value.progressUpdatesNudgeIntervalSec
+    : NUDGE_INTERVAL_SEC_DEFAULT
   // 语言只有三个合法取值；读不到（老配置）就是 auto，与宿主 schema 的默认一致。
   const language: ProgressUpdatesLanguage = value.progressUpdatesLanguage === 'zh'
     || value.progressUpdatesLanguage === 'en'
@@ -229,6 +249,8 @@ export function ProgressUpdatesSettingsSection(props: ProgressUpdatesSettingsPro
   // 输入框仍要显示用户敲的东西，而不是弹回旧值。宿主值一变就重新同步。
   const [draft, setDraft] = useState(() => String(threshold))
   useEffect(() => { setDraft(String(threshold)) }, [threshold])
+  const [draftInterval, setDraftInterval] = useState(() => String(intervalSec))
+  useEffect(() => { setDraftInterval(String(intervalSec)) }, [intervalSec])
 
   /**
    * 写一个字段；宿主拒绝、传输失败、没有通道都落到该行的说明行上。
@@ -236,7 +258,7 @@ export function ProgressUpdatesSettingsSection(props: ProgressUpdatesSettingsPro
    * @param field - 字段名（本插件 Config 的根字段）。
    * @param next - 新值。
    */
-  const write = (row: 'enabled' | 'nudge' | 'threshold' | 'language', field: ProgressUpdatesField, next: boolean | number | string): void => {
+  const write = (row: 'enabled' | 'nudge' | 'threshold' | 'interval' | 'language', field: ProgressUpdatesField, next: boolean | number | string): void => {
     setFailure(undefined)
     if (settings === undefined) {
       setFailure({ row, text: translate('settingsUnavailable') })
@@ -272,6 +294,18 @@ export function ProgressUpdatesSettingsSection(props: ProgressUpdatesSettingsPro
     const parsed = Number(raw)
     if (!Number.isSafeInteger(parsed) || parsed < NUDGE_THRESHOLD_MIN || parsed > NUDGE_THRESHOLD_MAX) return
     write('threshold', 'progressUpdatesNudgeThreshold', parsed)
+  }
+
+  /**
+   * 催促时间间隔（秒）输入：只有落进 0..3600 的整数才提交，半截输入不打扰宿主。
+   * @param raw - 输入框的原始文本。
+   */
+  const editInterval = (raw: string): void => {
+    setDraftInterval(raw)
+    if (raw.trim() === '') return
+    const parsed = Number(raw)
+    if (!Number.isSafeInteger(parsed) || parsed < NUDGE_INTERVAL_SEC_MIN || parsed > NUDGE_INTERVAL_SEC_MAX) return
+    write('interval', 'progressUpdatesNudgeIntervalSec', parsed)
   }
 
   /** 打开面板再收起设置。 */
@@ -360,6 +394,31 @@ export function ProgressUpdatesSettingsSection(props: ProgressUpdatesSettingsPro
             disabled={!writable || !nudgeEnabled}
             onChange={(event) => { editThreshold(event.target.value) }}
             onBlur={() => { setDraft(String(threshold)) }}
+          />
+        </CardRow>
+
+        <CardRow
+          part="settings-row-interval"
+          enabled={enabled && nudgeEnabled}
+          brand="#2f9e6e"
+          mark={<IntervalMark />}
+          name={translate('settingsIntervalName')}
+          note={failure?.row === 'interval' ? failure.text : translate('settingsIntervalNote')}
+          danger={failure?.row === 'interval'}
+        >
+          <input
+            type="number"
+            inputMode="numeric"
+            min={NUDGE_INTERVAL_SEC_MIN}
+            max={NUDGE_INTERVAL_SEC_MAX}
+            step={1}
+            className="dsh-progress-number"
+            data-dsh-part="settings-interval"
+            aria-label={translate('settingsIntervalName')}
+            value={draftInterval}
+            disabled={!writable || !nudgeEnabled}
+            onChange={(event) => { editInterval(event.target.value) }}
+            onBlur={() => { setDraftInterval(String(intervalSec)) }}
           />
         </CardRow>
 

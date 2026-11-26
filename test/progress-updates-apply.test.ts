@@ -718,14 +718,14 @@ describe('设置：loader 的活引用', () => {
 
   it('resolveProgressUpdatesSettings 缺省时给出 8 轮阈值', () => {
     // 缺省即**开启**：没配置过的用户装上插件就能用进展更新，不必先去设置里翻开关。
-    expect(resolveProgressUpdatesSettings()).toEqual({ enabled: true, nudge: true, nudgeThreshold: NUDGE_THRESHOLD, language: 'auto' })
-    expect(resolveProgressUpdatesSettings({ progressUpdates: true })).toEqual({ enabled: true, nudge: true, nudgeThreshold: NUDGE_THRESHOLD, language: 'auto' })
+    expect(resolveProgressUpdatesSettings()).toEqual({ enabled: true, nudge: true, nudgeThreshold: NUDGE_THRESHOLD, nudgeMinIntervalMs: 180_000, language: 'auto' })
+    expect(resolveProgressUpdatesSettings({ progressUpdates: true })).toEqual({ enabled: true, nudge: true, nudgeThreshold: NUDGE_THRESHOLD, nudgeMinIntervalMs: 180_000, language: 'auto' })
   })
 
   it('显式写 false 才是关闭：默认值改成 true 之后，关闭必须由用户自己做', () => {
     // 回归守卫：`enabled` 的判定不能写回 `=== true`，否则 undefined（缺省）会被
     // 读成关闭，默认开启的改动就只落在一半的地方。
-    expect(resolveProgressUpdatesSettings({ progressUpdates: false })).toEqual({ enabled: false, nudge: true, nudgeThreshold: NUDGE_THRESHOLD, language: 'auto' })
+    expect(resolveProgressUpdatesSettings({ progressUpdates: false })).toEqual({ enabled: false, nudge: true, nudgeThreshold: NUDGE_THRESHOLD, nudgeMinIntervalMs: 180_000, language: 'auto' })
   })
 
   it('催促开关缺省即开启；显式写 false 才关掉', () => {
@@ -739,5 +739,12 @@ describe('设置：loader 的活引用', () => {
     expect(resolveProgressUpdatesSettings().language).toBe('auto')
     expect(resolveProgressUpdatesSettings({ progressUpdatesLanguage: 'en' }).language).toBe('en')
     expect(resolveProgressUpdatesSettings({ progressUpdatesLanguage: 'klingon' as never }).language).toBe('auto')
+  })
+
+  it('催促时间间隔（秒）可配置，缺省 180 秒，设为 0 表示不限制时间', () => {
+    expect(resolveProgressUpdatesSettings().nudgeMinIntervalMs).toBe(180_000)
+    expect(resolveProgressUpdatesSettings({ progressUpdatesNudgeIntervalSec: 45 }).nudgeMinIntervalMs).toBe(45_000)
+    expect(resolveProgressUpdatesSettings({ progressUpdatesNudgeIntervalSec: 0 }).nudgeMinIntervalMs).toBe(0)
+    expect(resolveProgressUpdatesSettings({ progressUpdatesNudgeIntervalSec: -1 }).nudgeMinIntervalMs).toBe(180_000)
   })
 })

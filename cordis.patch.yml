@@ -6,4 +6,5 @@
       config:
         progressUpdates: true
         progressUpdatesNudgeThreshold: 8
+        progressUpdatesNudgeIntervalSec: 180
         progressUpdatesLanguage: auto

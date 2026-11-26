@@ -42,9 +42,11 @@ export const Config = z.object({
   progressUpdates: z.boolean().default(true).volatile()
     .description('启用进展更新：允许 agent 用 progress_update 工具主动汇报多步任务的进展，并在侧栏展示。'),
   progressUpdatesNudge: z.boolean().default(true).volatile()
-    .description('催促提醒：连续多轮且超过 3 分钟没有进展时，提醒 agent 汇报一次；关闭后只保留工具与提示词引导。'),
+    .description('催促提醒：连续多轮且超过设定时间没有进展时，提醒 agent 汇报一次；关闭后只保留工具与提示词引导。'),
   progressUpdatesNudgeThreshold: z.number().step(1).min(1).max(50).default(NUDGE_THRESHOLD).volatile()
     .description('催促阈值：连续这么多轮带工具调用却没有进展更新时，提醒 agent 发一条进展。'),
+  progressUpdatesNudgeIntervalSec: z.number().step(1).min(0).max(3600).default(180).volatile()
+    .description('催促时间间隔（秒）：距离上次进展或催促至少间隔这么多秒才提醒；设为 0 表示不限制时间。'),
   progressUpdatesLanguage: z.union([z.const('auto'), z.const('zh'), z.const('en'), z.const('ru')])
     .default('auto').volatile()
     .description('进展更新的输出语言：auto 跟随对话语言，zh 中文，en 英文，ru 俄文。'),

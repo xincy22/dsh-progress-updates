@@ -55,6 +55,7 @@ import {
 } from './projection.ts'
 import { makeProgressUpdatesRoute, type ProgressUpdatesReader } from './routes.ts'
 import {
+  NUDGE_MIN_INTERVAL_MS,
   NUDGE_THRESHOLD,
   createProgressUpdateStore,
   shouldNudgeTimed,
@@ -71,6 +72,8 @@ export interface ProgressUpdatesSettings {
   nudge: boolean
   /** 催促阈值：连续多少轮带工具调用却没有进展更新就提醒一次。 */
   nudgeThreshold: number
+  /** 催促时间下限（毫秒）：距离上次进展或催促至少间隔这么久才提醒。 */
+  nudgeMinIntervalMs?: number
   /** 进展更新的输出语言（只管标题与正文，不影响提示词本身的语言）。 */
   language: ProgressUpdateLanguage
 }
@@ -98,6 +101,8 @@ export interface ProgressUpdatesConfigFields {
   progressUpdatesNudge?: ProgressUpdatesConfigField<boolean>
   /** 催促阈值得字段。 */
   progressUpdatesNudgeThreshold?: ProgressUpdatesConfigField<number>
+  /** 催促时间间隔（秒）字段。 */
+  progressUpdatesNudgeIntervalSec?: ProgressUpdatesConfigField<number>
   /** 输出语言字段。 */
   progressUpdatesLanguage?: ProgressUpdatesConfigField<ProgressUpdateLanguage>
 }
@@ -124,6 +129,7 @@ export function resolveProgressUpdatesSettings(config?: ProgressUpdatesConfigFie
   const enabled = readProgressConfigField(config?.progressUpdates)
   const nudge = readProgressConfigField(config?.progressUpdatesNudge)
   const threshold = readProgressConfigField(config?.progressUpdatesNudgeThreshold)
+  const intervalSec = readProgressConfigField(config?.progressUpdatesNudgeIntervalSec)
   const language = readProgressConfigField(config?.progressUpdatesLanguage)
   return {
     enabled: enabled !== false,
@@ -133,6 +139,9 @@ export function resolveProgressUpdatesSettings(config?: ProgressUpdatesConfigFie
     nudgeThreshold: typeof threshold === 'number' && Number.isSafeInteger(threshold) && threshold > 0
       ? threshold
       : NUDGE_THRESHOLD,
+    nudgeMinIntervalMs: typeof intervalSec === 'number' && Number.isFinite(intervalSec) && intervalSec >= 0
+      ? Math.round(intervalSec * 1000)
+      : NUDGE_MIN_INTERVAL_MS,
     // 白名单校验：配置里写了个不认识的字符串，等于没写（按 auto 处理），
     // 而不是把这串东西原样拼进提示词。
     language: language !== undefined && PROGRESS_UPDATE_LANGUAGES.includes(language) ? language : 'auto',
@@ -666,7 +675,12 @@ export function installProgressUpdates(ctx: ProgressUpdatesContext, options: Pro
     store.bumpRound()
     // 两个条件同时满足才催：轮次够（默认 NUDGE_THRESHOLD）且距上次进展/催促超过
     // 时间下限（默认 3 分钟）。轮次阈值只有一个来源：设置值。
-    const due = shouldNudgeTimed(store.state(), current.nudgeThreshold, now)
+    const due = shouldNudgeTimed(
+      store.state(),
+      current.nudgeThreshold,
+      now,
+      current.nudgeMinIntervalMs ?? NUDGE_MIN_INTERVAL_MS,
+    )
     if (!due) return decision
     const nudges = store.markNudged(now).nudges
     return withNudge(decision, createNudgeContext(nudges))

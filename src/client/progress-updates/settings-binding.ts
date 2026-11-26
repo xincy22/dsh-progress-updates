@@ -50,6 +50,8 @@ export interface ProgressUpdatesSettingsValues {
   progressUpdatesNudge?: boolean
   /** 催促阈值：连续多少轮无进展就提醒一次。 */
   progressUpdatesNudgeThreshold?: number
+  /** 催促时间间隔（秒）：距离上次进展或催促至少间隔这么多秒才提醒。 */
+  progressUpdatesNudgeIntervalSec?: number
   /**
    * 输出语言：auto 跟随对话、zh 中文、en 英文、ru 俄文。
    *
@@ -68,6 +70,7 @@ export type ProgressUpdatesField =
   | 'progressUpdates'
   | 'progressUpdatesNudge'
   | 'progressUpdatesNudgeThreshold'
+  | 'progressUpdatesNudgeIntervalSec'
   | 'progressUpdatesLanguage'
 
 /**
