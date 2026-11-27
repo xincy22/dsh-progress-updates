@@ -102,20 +102,40 @@ export interface ProgressUpdatesReader {
   updatesOf(sessionId: string): readonly ProgressUpdate[]
 }
 
+/** 进展读取路由的选项。 */
+export interface ProgressUpdatesRouteOptions {
+  /**
+   * 可选鉴权钩子（例如委托给宿主 `connection.requestRejection`）。
+   * - 返回 `true`：放行；
+   * - 返回 `401` / `403`：按对应状态码拒绝；
+   * - 返回 `undefined`：当前环境无外部鉴权器，回退 `isLoopbackRequest`。
+   */
+  authorize?: (req: IncomingMessage) => 401 | 403 | true | undefined
+}
+
 /**
  * 进展读取路由：`GET /api/dsh-progress-updates/updates?session=<id>`。
  *
  * 返回 `{ updates: ProgressUpdate[] }`。响应带 no-store：这个列表随 agent 干活
  * 实时变化，缓存住就等于展示过期进展。
  * @param reader - 进展读取面。
+ * @param options - 路由选项（可选鉴权钩子）。
  * @returns 可注册的 route。
  */
-export function makeProgressUpdatesRoute(reader: ProgressUpdatesReader): WebRoute {
+export function makeProgressUpdatesRoute(
+  reader: ProgressUpdatesReader,
+  options?: ProgressUpdatesRouteOptions,
+): WebRoute {
   return {
     kind: 'exact',
     path: PROGRESS_UPDATES_PATH,
     handler: (req: IncomingMessage, res: ServerResponse): void => {
-      if (!isLoopbackRequest(req)) {
+      const decision = options?.authorize?.(req)
+      if (decision === 401 || decision === 403) {
+        writeJson(res, decision, { ok: false, error: decision === 401 ? 'unauthorized' : 'forbidden' })
+        return
+      }
+      if (decision === undefined && !isLoopbackRequest(req)) {
         writeJson(res, 403, { ok: false, error: 'forbidden: loopback-only' })
         return
       }

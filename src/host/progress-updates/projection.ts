@@ -143,6 +143,20 @@ export interface ProgressUpdatesProjectionDefinition {
 }
 
 /**
+ * `sessionProjections.register` 异步返回的句柄（结构化类型）。
+ *
+ * 宿主新版 `SessionProjectionRegistry.register(def)` 返回 `Promise<ProjectionHandle>`
+ * （同时自身也是 disposer 函数），句柄上的 `stateOf(session)` 替代已废弃的
+ * `sessionProjections.stateOf(session, key)`。
+ */
+export interface ProjectionHandleLike {
+  /** 读该投影在指定会话上的宿主状态。 */
+  stateOf?(session: unknown): unknown
+  /** 注销该投影单元。 */
+  dispose?(): unknown
+}
+
+/**
  * 会话投影服务里本模块会读的那部分（结构化类型）。
  *
  * 三个成员都按可选声明：`register` 之外的读值入口在不同 harness 代次里叫法不同，
@@ -152,9 +166,9 @@ export interface SessionProjectionServiceLike {
   /**
    * 登记一个投影单元。
    * @param definition - 键、schema、纯函数与版本号。
-   * @returns 注销该单元的函数。
+   * @returns 注销函数，或 `Promise<ProjectionHandleLike>`（可同时附带同步 disposer）。
    */
-  register?(definition: ProgressUpdatesProjectionDefinition): () => void
+  register?(definition: ProgressUpdatesProjectionDefinition): unknown
   /**
    * 读一个单元在某个会话上的**宿主状态**。
    * @param session - 会话对象。
@@ -326,7 +340,20 @@ export function progressUpdatesProjection(): ProgressUpdatesProjectionDefinition
 export function readProjectedUpdates(
   projections: SessionProjectionServiceLike,
   session: unknown,
+  handle?: ProjectionHandleLike,
 ): ProgressUpdate[] | undefined {
+  if (typeof handle?.stateOf === 'function') {
+    let state: unknown
+    try {
+      state = handle.stateOf(session)
+    } catch {
+      return undefined
+    }
+    if (state === undefined) return undefined
+    const parsed = progressUpdatesStateSchema.safeParse(state)
+    return parsed.success ? parsed.data.updates : undefined
+  }
+
   const stateOf = projections.stateOf
   if (typeof stateOf === 'function') {
     let state: unknown

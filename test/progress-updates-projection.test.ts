@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import { installProgressUpdates, resolveProgressUpdatesSettings } from '../src/host/progress-updates/index.ts'
 import {
   PROGRESS_UPDATES_PROJECTION_KEY,
   PROGRESS_UPDATES_STATE_VERSION,
@@ -293,5 +294,248 @@ describe('投影读取与合并', () => {
     expect(progressUpdatesStateSchema.parse(state)).toEqual(state)
     expect(progressUpdatesStateSchema.safeParse({ updates: 'nope' }).success).toBe(false)
     expect(progressUpdatesStateSchema.safeParse({ updates: [{ message: 'm' }] }).success).toBe(false)
+  })
+})
+
+describe('ProjectionHandle 优先读取（不触发已废弃的 projections.stateOf）', () => {
+  it('register 返回 Promise<ProjectionHandle> 时优先走 handle.stateOf(session)', async () => {
+    const state = fold([progressCall(9, { title: '句柄标题', message: '句柄正文' }, 1_700_000_000_999)])
+    const handleStateOf = vi.fn(() => state)
+    const deprecatedStateOf = vi.fn(() => { throw new Error('should not call deprecated stateOf') })
+    const handleDispose = vi.fn()
+    const syncDispose = vi.fn()
+
+    const session = { header: { id: 'root' } }
+    let registeredRoute: { handler: (req: unknown, res: unknown) => void } | undefined
+    const effectDisposers: Array<() => unknown> = []
+
+    const ctx = {
+      effect: (fn: () => unknown) => {
+        const d = fn()
+        if (typeof d === 'function') effectDisposers.push(d as () => unknown)
+        return d
+      },
+      on: () => () => {},
+      get: (key: string): unknown => {
+        if (key === 'sessions') return { get: (id: string) => (id === 'root' ? session : undefined), list: () => [session] }
+        if (key === 'sessionProjections') {
+          return {
+            register: () => {
+              const ready = Promise.resolve({ stateOf: handleStateOf, dispose: handleDispose })
+              return Object.assign(syncDispose, {
+                then: ready.then.bind(ready),
+                catch: ready.catch.bind(ready),
+                finally: ready.finally.bind(ready),
+              })
+            },
+            stateOf: deprecatedStateOf,
+          }
+        }
+        if (key === 'webServer') {
+          return {
+            register: (route: { handler: (req: unknown, res: unknown) => void }) => {
+              registeredRoute = route
+              return () => undefined
+            },
+          }
+        }
+        return undefined
+      },
+    }
+
+    const dispose = installProgressUpdates(ctx as never, {
+      settings: () => resolveProgressUpdatesSettings({ progressUpdates: true }),
+    })
+
+    // 等 register() 的 Promise<ProjectionHandle> settle
+    await new Promise(resolve => setTimeout(resolve, 10))
+
+    let payload = ''
+    const res = { writeHead: () => res, end: (chunk: string) => { payload = chunk } }
+    registeredRoute!.handler({
+      url: '/api/dsh-progress-updates/updates?session=root',
+      method: 'GET',
+      socket: { remoteAddress: '127.0.0.1' },
+      headers: { host: '127.0.0.1:49416' },
+    }, res)
+
+    const parsed = JSON.parse(payload) as { updates: ProgressUpdate[] }
+    expect(parsed.updates).toEqual(state.updates)
+    expect(handleStateOf).toHaveBeenCalledTimes(1)
+    expect(handleStateOf).toHaveBeenCalledWith(session)
+    expect(deprecatedStateOf).not.toHaveBeenCalled()
+
+    dispose()
+    for (const d of effectDisposers) d()
+    expect(syncDispose).toHaveBeenCalled()
+  })
+})
+
+describe('ProjectionHandle 异步注册窗口保护（F5 回归）', () => {
+  function createDeferred<T>() {
+    let resolve!: (value: T) => void
+    let reject!: (reason?: unknown) => void
+    const promise = new Promise<T>((res, rej) => {
+      resolve = res
+      reject = rej
+    })
+    return { promise, resolve, reject }
+  }
+
+  function makeAsyncMountHarness(
+    registerImpl: () => unknown,
+    deprecatedStateOf: ReturnType<typeof vi.fn>,
+  ) {
+    const session = { header: { id: 'root' } }
+    let registeredRoute: { handler: (req: unknown, res: unknown) => void } | undefined
+    let registeredTool: { execute: (args: never, exec: never) => Promise<unknown> } | undefined
+    const effectDisposers: Array<() => unknown> = []
+
+    const ctx = {
+      effect: (fn: () => unknown) => {
+        const d = fn()
+        if (typeof d === 'function') effectDisposers.push(d as () => unknown)
+        return d
+      },
+      on: () => () => {},
+      get: (key: string): unknown => {
+        if (key === 'sessions') return { get: (id: string) => (id === 'root' ? session : undefined), list: () => [session] }
+        if (key === 'sessionProjections') {
+          return {
+            register: registerImpl,
+            stateOf: deprecatedStateOf,
+          }
+        }
+        if (key === 'tools') {
+          return {
+            register: (tool: { execute: (args: never, exec: never) => Promise<unknown> }) => {
+              registeredTool = tool
+              return () => undefined
+            },
+          }
+        }
+        if (key === 'webServer') {
+          return {
+            register: (route: { handler: (req: unknown, res: unknown) => void }) => {
+              registeredRoute = route
+              return () => undefined
+            },
+          }
+        }
+        return undefined
+      },
+    }
+
+    const dispose = installProgressUpdates(ctx as never, {
+      settings: () => resolveProgressUpdatesSettings({ progressUpdates: true }),
+    })
+
+    const readRoute = () => {
+      let payload = ''
+      const res = { writeHead: () => res, end: (chunk: string) => { payload = chunk } }
+      registeredRoute!.handler({
+        url: '/api/dsh-progress-updates/updates?session=root',
+        method: 'GET',
+        socket: { remoteAddress: '127.0.0.1' },
+        headers: { host: '127.0.0.1:49416' },
+      }, res)
+      return (JSON.parse(payload) as { updates: ProgressUpdate[] }).updates
+    }
+
+    return {
+      session,
+      readRoute,
+      pushMemory: (message: string) =>
+        registeredTool!.execute({ message } as never, { agent: { id: 'root', session } } as never),
+      cleanup: () => {
+        dispose()
+        for (const d of effectDisposers) d()
+      },
+    }
+  }
+
+  it('deferred register pending→ready：pending 期间回退内存且不触发 deprecated stateOf，ready 后切到 handle.stateOf', async () => {
+    const deferred = createDeferred<{ stateOf: (s: unknown) => unknown, dispose: () => void }>()
+    const syncDispose = vi.fn()
+    const deprecatedStateOf = vi.fn(() => { throw new Error('should not call deprecated stateOf') })
+    const state = fold([progressCall(10, { message: '投影里的进展' }, 1_700_000_001_000)])
+    const handleStateOf = vi.fn(() => state)
+
+    const harness = makeAsyncMountHarness(
+      () => Object.assign(syncDispose, {
+        then: deferred.promise.then.bind(deferred.promise),
+        catch: deferred.promise.catch.bind(deferred.promise),
+        finally: deferred.promise.finally.bind(deferred.promise),
+      }),
+      deprecatedStateOf,
+    )
+
+    // pending 期间写入一条内存进展并立即查询：应读到内存兜底，且绝不触发 deprecated stateOf。
+    await harness.pushMemory('内存兜底')
+    expect(harness.readRoute().map(u => u.message)).toEqual(['内存兜底'])
+    expect(deprecatedStateOf).not.toHaveBeenCalled()
+
+    // resolve 后进入 ready：切换到 handle.stateOf，仍不触发 deprecated stateOf。
+    deferred.resolve({ stateOf: handleStateOf, dispose: vi.fn() })
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(harness.readRoute()).toEqual(state.updates)
+    expect(handleStateOf).toHaveBeenCalledTimes(1)
+    expect(handleStateOf).toHaveBeenCalledWith(harness.session)
+    expect(deprecatedStateOf).not.toHaveBeenCalled()
+
+    harness.cleanup()
+    expect(syncDispose).toHaveBeenCalled()
+  })
+
+  it('deferred register reject：失败后持续回退内存，不触发 deprecated stateOf', async () => {
+    const deferred = createDeferred<{ stateOf: (s: unknown) => unknown }>()
+    const syncDispose = vi.fn()
+    const deprecatedStateOf = vi.fn(() => { throw new Error('should not call deprecated stateOf') })
+
+    const harness = makeAsyncMountHarness(
+      () => Object.assign(syncDispose, {
+        then: deferred.promise.then.bind(deferred.promise),
+        catch: deferred.promise.catch.bind(deferred.promise),
+        finally: deferred.promise.finally.bind(deferred.promise),
+      }),
+      deprecatedStateOf,
+    )
+
+    await harness.pushMemory('失败前内存')
+    expect(harness.readRoute().map(u => u.message)).toEqual(['失败前内存'])
+
+    deferred.reject(new Error('registration failed'))
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(harness.readRoute().map(u => u.message)).toEqual(['失败前内存'])
+    expect(deprecatedStateOf).not.toHaveBeenCalled()
+
+    harness.cleanup()
+  })
+
+  it('deferred register dispose-before-ready：卸载后即使迟到 resolve 也不复用旧句柄并释放句柄', async () => {
+    const deferred = createDeferred<{ stateOf: (s: unknown) => unknown, dispose: () => void }>()
+    const deprecatedStateOf = vi.fn()
+    const staleHandleStateOf = vi.fn(() => fold([progressCall(1, { message: '旧句柄' })]))
+    const staleHandleDispose = vi.fn()
+
+    // 返回纯 Promise（非函数 disposer），验证 dispose-before-ready 后迟到 resolve 会调用 handle.dispose()
+    const harness = makeAsyncMountHarness(() => deferred.promise, deprecatedStateOf)
+
+    await harness.pushMemory('内存进展')
+    expect(harness.readRoute().map(u => u.message)).toEqual(['内存进展'])
+
+    harness.cleanup()
+
+    deferred.resolve({ stateOf: staleHandleStateOf, dispose: staleHandleDispose })
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(staleHandleDispose).toHaveBeenCalledTimes(1)
+    expect(staleHandleStateOf).not.toHaveBeenCalled()
+    expect(deprecatedStateOf).not.toHaveBeenCalled()
   })
 })

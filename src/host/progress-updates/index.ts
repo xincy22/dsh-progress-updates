@@ -47,10 +47,12 @@ import {
   resolveLanguageNotice,
   type ProgressUpdateLanguage,
 } from './prompt.ts'
+import type { IncomingMessage } from 'node:http'
 import {
   mergeProjectedUpdates,
   progressUpdatesProjection,
   readProjectedUpdates,
+  type ProjectionHandleLike,
   type SessionProjectionServiceLike,
 } from './projection.ts'
 import { makeProgressUpdatesRoute, type ProgressUpdatesReader } from './routes.ts'
@@ -197,6 +199,11 @@ interface SystemPromptService {
 /** 只读路由注册面。 */
 interface WebServerService {
   register(route: WebRoute): () => void
+}
+
+/** 宿主连接鉴权面（可选，复用 trustedHosts + bindHost + loopback + 签名 Cookie）。 */
+interface ConnectionServiceLike {
+  requestRejection?(request: IncomingMessage): 401 | 403 | undefined
 }
 
 /** 日志面（可选）。 */
@@ -420,20 +427,84 @@ export function installProgressUpdates(ctx: ProgressUpdatesContext, options: Pro
   const sessionProjectionsOf = (): SessionProjectionServiceLike | undefined =>
     serviceOf<SessionProjectionServiceLike>('sessionProjections')
 
+  type ProjectionRegistrationState =
+    | { kind: 'legacy' }
+    | { kind: 'pending' }
+    | { kind: 'ready'; handle: ProjectionHandleLike }
+    | { kind: 'failed' }
+
+  /** 当前投影登记状态：现代宿主返回 thenable 时在 pending/failed 窗口不回退 deprecated stateOf。 */
+  let projectionState: ProjectionRegistrationState = { kind: 'legacy' }
+
   /**
    * 登记进展折叠单元。服务缺席时**安静跳过**：这是可选服务，缺了只是回到内存
    * 实现（今天的行为），不是一次安装失败。
    */
   withService<SessionProjectionServiceLike>('sessionProjections', (projections) => {
-    if (typeof projections?.register !== 'function') return () => undefined
+    if (typeof projections?.register !== 'function') {
+      projectionState = { kind: 'legacy' }
+      return () => {
+        projectionState = { kind: 'legacy' }
+      }
+    }
+    let disposed = false
+    let localState: ProjectionRegistrationState = { kind: 'legacy' }
     try {
-      return projections.register(progressUpdatesProjection())
+      const result = projections.register(progressUpdatesProjection())
+      const isThenable =
+        result !== null
+        && (typeof result === 'object' || typeof result === 'function')
+        && typeof (result as PromiseLike<unknown>).then === 'function'
+      if (isThenable) {
+        localState = { kind: 'pending' }
+        projectionState = localState
+        void Promise.resolve(result).then((handle) => {
+          if (disposed) {
+            if (typeof result !== 'function' && handle !== null && typeof handle === 'object' && typeof (handle as ProjectionHandleLike).dispose === 'function') {
+              void Promise.resolve((handle as ProjectionHandleLike).dispose!()).catch(() => undefined)
+            }
+            return
+          }
+          if (handle !== null && typeof handle === 'object' && typeof (handle as ProjectionHandleLike).stateOf === 'function') {
+            localState = { kind: 'ready', handle: handle as ProjectionHandleLike }
+            projectionState = localState
+          } else {
+            localState = { kind: 'failed' }
+            projectionState = localState
+          }
+        }).catch(() => {
+          if (disposed) return
+          localState = { kind: 'failed' }
+          projectionState = localState
+        })
+      } else {
+        localState = { kind: 'legacy' }
+        projectionState = localState
+      }
+      return () => {
+        disposed = true
+        if (projectionState === localState) {
+          projectionState = { kind: 'legacy' }
+        }
+        if (typeof result === 'function') return (result as () => unknown)()
+        if (localState.kind === 'ready' && typeof localState.handle.dispose === 'function') {
+          return localState.handle.dispose()
+        }
+        return undefined
+      }
     } catch (error) {
       // 同一个键被另一份模块实例登记过、服务正在拆除：都只是"这次没登记上"。
+      const failedState: ProjectionRegistrationState = { kind: 'failed' }
+      localState = failedState
+      projectionState = failedState
       serviceOf<LoggerService>('logger')?.warn(
         '[dsh-progress-updates] progress updates projection not registered: ' + String(error),
       )
-      return () => undefined
+      return () => {
+        if (projectionState === failedState) {
+          projectionState = { kind: 'legacy' }
+        }
+      }
     }
   }, 'dsh-progress-updates: progress update projection')
 
@@ -486,6 +557,7 @@ export function installProgressUpdates(ctx: ProgressUpdatesContext, options: Pro
    */
   const projectionUpdatesOf = (sessionId: string): readonly ProgressUpdate[] | undefined => {
     if (sessionId === '') return undefined
+    if (projectionState.kind === 'pending' || projectionState.kind === 'failed') return undefined
     const sessions = sessionsOf() as SessionsLookup | undefined
     if (sessions === undefined) return undefined
     const projections = sessionProjectionsOf()
@@ -498,13 +570,14 @@ export function installProgressUpdates(ctx: ProgressUpdatesContext, options: Pro
       return undefined
     }
     if (own === undefined) return undefined
-    const updates = readProjectedUpdates(projections, own)
+    const handle = projectionState.kind === 'ready' ? projectionState.handle : undefined
+    const updates = readProjectedUpdates(projections, own, handle)
     if (updates === undefined) return undefined
 
     const lists: (readonly ProgressUpdate[])[] = [updates]
     for (const child of descendantSessionsOf(sessionId, sessions)) {
       // 单个子孙读不起来只是少一份历史，不该让整次读取降级。
-      const childUpdates = readProjectedUpdates(projections, child)
+      const childUpdates = readProjectedUpdates(projections, child, handle)
       if (childUpdates !== undefined) lists.push(childUpdates)
     }
     return lists.length === 1 ? updates : mergeProjectedUpdates(lists)
@@ -638,7 +711,14 @@ export function installProgressUpdates(ctx: ProgressUpdatesContext, options: Pro
   // 浏览器拿到的是网关兜底的 404，面板于是一直是空态。
   withService<WebServerService>('webServer', (webServer) => {
     if (typeof webServer?.register !== 'function') return () => undefined
-    return webServer.register(makeProgressUpdatesRoute(reader))
+    return webServer.register(makeProgressUpdatesRoute(reader, {
+      authorize: (req) => {
+        const connection = serviceOf<ConnectionServiceLike>('connection')
+        if (typeof connection?.requestRejection !== 'function') return undefined
+        const rejection = connection.requestRejection(req)
+        return rejection === undefined ? true : rejection
+      },
+    }))
   }, 'dsh-progress-updates: progress update route')
 
   // 催促：在工具结果之后计数，达到阈值 **且** 距上次进展/催促超过时间下限就追加
