@@ -6,38 +6,37 @@ DeepSeek Harness 的「进展更新」：`progress_update` 工具、系统提示
 
 ## 安装
 
-仓库里不放构建产物（`lib/` 在 `.gitignore` 里），所以先从源码构建，再用 `file:` 装本地副本：
+插件 0.0.4 保留对 DSH 0.2.2-rc.1 起的 0.2 系列的支持，并从 0.3.0-rc.2 起支持 DSH 0.3.x。
 
-```
-git clone https://github.com/xincy22/dsh-progress-updates.git
-cd dsh-progress-updates
-npm install
-npm run build
-dsh plugin --profile <profile> add file:$PWD
+桌面版从 GitHub 安装，其他 profile 请替换 `desktop`。仓库只提交源码，安装时需要系统 Node.js 和 npm 构建插件。
+
+```sh
+dsh plugin --profile desktop add github:xincy22/dsh-progress-updates
 ```
 
-也可以让 pnpm 从 git 拉取并就地构建：
-
-```
-dsh plugin --profile <profile> add git+https://github.com/xincy22/dsh-progress-updates.git
-```
-
-这条会先被 pnpm 拦一次：git 依赖要执行 `prepare` 构建脚本，需先把它加进 profile 的
-`pnpm-workspace.yaml`。报错信息里会打印需要粘贴的确切键，形如：
+如果 pnpm 提示 `ERR_PNPM_GIT_DEP_PREPARE_NOT_ALLOWED`，请先核对要安装的提交，再把提示中的完整键加入对应 profile 的 `pnpm-workspace.yaml`。保留已有的 `allowBuilds` 条目。
 
 ```yaml
 allowBuilds:
   dsh-progress-updates@https://codeload.github.com/xincy22/dsh-progress-updates/tar.gz/<commit>: true
 ```
 
-加完再跑一次同样的 `add`。装完重启对应的 profile，设置在「设置 → 进展更新」。
+重新运行安装命令后重启 DSH，在「设置 → 进展更新」中配置插件。
+
+也可以在本地源码目录打包安装。重装时需要保留生成的压缩包。
+
+```sh
+npm ci --ignore-scripts
+npm pack
+dsh plugin --profile desktop add "file:$PWD/dsh-progress-updates-0.0.4.tgz"
+```
 
 ## 开发
 
 ```
 npm install      # 装依赖（会顺带跑一次构建）
 npm run build    # tsc -b && tsdown，产物在 lib/
-npm test         # vitest，10 个文件 186 个用例
+npm test         # vitest，11 个文件 196 个用例
 npm run typecheck
 ```
 
@@ -48,7 +47,7 @@ npm run typecheck
 ## 与原版的差异
 
 - **设置卡只保留五行**：总开关、催促提醒、催促阈值、输出语言、打开面板。原版那张卡里还挂着缓存预热、检索投影、等待续热、账号缓存亲和、计划模式管线、调度执行守卫、工具失控治理、智能体团队策略段、媒体工具等开关，它们写的是原包核心行的 Config；本包的 Config 只声明四个字段，那些开关搬过来也写不进去，因此没有随进度模块一起剥离。
-- `peerDependencies` 收窄到实际验证过的范围：`@deepseek-ai/*` 为 `^0.2.2-rc.1`、`cordis` 为 `^4.1.0`、`schemastery` 为 `^3.19.0`。原版那份一直列到 `0.1.2-alpha.5`，属于没有验证过的承诺。
+- `engines.dsh` 和 DSH 相关的 `peerDependencies` 使用相同的版本范围。开发和测试使用 DSH `0.3.0-rc.2`、Cordis `4.2.0` 和 Schemastery `3.20.0`。
 - 计数与催促节奏：默认阈值 8、按模型步去重、`progress_update` 清零、催促文案原样。**催促多了两个条件**（0.0.3）：必须连续 8 轮**且**距上次进展（或上次催促）超过 3 分钟才会注入，避免连续读文件那种「确实没有新进展可报」的轮次被催；另加独立的「催促提醒」开关，关掉后只保留工具与提示词引导。
 - 进展数据不再带来源字段：会话分桶改由工具把会话 id 作为第二个实参交给 sink，wire 上的每条进展只有 id / 标题 / 正文 / 时间戳。
 - 客户端 `inject` 从七个收到两个（`slots`、`locale`）：`modelDirectories` / `conversation` / `sessions` / `remote` / `remote.session` 在本插件客户端代码里零引用，是从原核心行照抄过来的。

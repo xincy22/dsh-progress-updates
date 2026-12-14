@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import type { PromptSection } from '@deepseek-ai/dsh-system-prompt'
 import type { PostToolDecision, ToolDefinition, ToolExecution } from '@deepseek-ai/dsh-tools'
@@ -684,16 +684,35 @@ describe('真实 Cordis 边界：apply 绝不读 inject 之外的服务属性', 
     disposal?.()
   })
 
-  it('服务在挂载之后才出现也能读到（读的是调用时的快照，不是 apply 时的）', async () => {
-    const ctx = new Context()
-    const registered: string[] = []
-    // 挂载时宿主还没有 tools 服务，按 apply 的写法这里谁都不会报错。
+  it('工具和提示词服务在插件挂载后分别上线时都能完成注册，卸载时一并清理', async () => {
+    const ctx = new Context() as unknown as {
+      provide(name: string): void
+      set(name: string, value: unknown): void
+    }
+    const tools: string[] = []
+    const sections: string[] = []
+    const register = (names: string[]) => ({ name }: { name: string }) => {
+      names.push(name)
+      return () => { names.splice(names.indexOf(name), 1) }
+    }
     const disposal = installProgressUpdates(ctx as never, {
       settings: () => resolveProgressUpdatesSettings({ progressUpdates: true }),
     })
-    // 之后宿主树 settle，tools 服务上线；下一次工具注册/使用时重新 get() 就能看到。
-    expect(registered).toEqual([])
-    disposal()
+    try {
+      ctx.provide('systemPrompt')
+      ctx.set('systemPrompt', { section: register(sections) })
+      await vi.waitFor(() => expect(sections).toEqual([PROGRESS_SECTION_NAME]))
+      expect(tools).toEqual([])
+      ctx.provide('tools')
+      ctx.set('tools', { register: register(tools) })
+      await vi.waitFor(() => expect(tools).toEqual([NOTIFY_USER_TOOL]))
+    } finally {
+      disposal()
+    }
+    await vi.waitFor(() => {
+      expect(tools).toEqual([])
+      expect(sections).toEqual([])
+    })
   })
 })
 

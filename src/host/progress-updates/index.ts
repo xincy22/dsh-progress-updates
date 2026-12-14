@@ -611,13 +611,10 @@ export function installProgressUpdates(ctx: ProgressUpdatesContext, options: Pro
     },
   }
 
-  // 工具：始终注册。开关关闭时 execute 返回 displayed:false，而不是抛错。
-  track(() => {
-    const tools = serviceOf<ToolsService>('tools')
-    if (tools === undefined) {
-      serviceOf<LoggerService>('logger')?.warn('[dsh-progress-updates] progress updates tool skipped: no tools service')
-      return () => undefined
-    }
+  // DSH 0.3 启动时 tools 和 systemPrompt 可能晚于插件就绪，分别跟随各自的生命周期。
+  // 开关关闭时仍注册工具，execute 返回 displayed:false。
+  withService<ToolsService>('tools', (tools) => {
+    if (tools === undefined) return () => undefined
     const tool = createProgressUpdateTool({
       isEnabled: () => options.settings().enabled,
       sink: () => ({
@@ -640,8 +637,7 @@ export function installProgressUpdates(ctx: ProgressUpdatesContext, options: Pro
   // 会话中途改字会让整段前缀失效并重新计费；开关的语义交给工具（关闭时 execute
   // 返回 displayed:false），语言档位（zh/en）交给下面那条尾部消息。systemPrompt 是
   // 可选服务：没装它的宿主上这条引导不存在，插件照样工作。
-  track(() => {
-    const systemPrompt = serviceOf<SystemPromptService>('systemPrompt')
+  withService<SystemPromptService>('systemPrompt', (systemPrompt) => {
     if (systemPrompt === undefined) return () => undefined
     return systemPrompt.section({
       name: PROGRESS_SECTION_NAME,
